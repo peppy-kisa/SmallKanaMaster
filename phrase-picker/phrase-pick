@@ -1,0 +1,80 @@
+#!/bin/bash
+# phrase-pick: 設定ファイルに従ってフレーズファイルからランダムにフレーズを選び、連結して出力する
+#
+# 使い方: phrase-pick [-s 区切り文字] 設定ファイル
+#
+# 設定ファイル形式 (1行1エントリ、タブまたは空白区切り):
+#   フレーズファイル名<TAB>採用確率(0.0〜1.0, 省略時 1.0)
+# - フレーズファイルのパスは設定ファイルのあるディレクトリからの相対パス (絶対パスも可)
+# - 空行と # で始まる行は無視
+# - 上の行から順に「採用チェック → 採用ならファイル内の1行を等確率で選択」を行う
+
+usage() {
+  echo "usage: $(basename "$0") [-s separator] config_file" >&2
+  exit 2
+}
+
+sep=""
+while getopts "s:h" opt; do
+  case "$opt" in
+    s) sep="$OPTARG" ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || usage
+
+config="$1"
+if [ ! -f "$config" ]; then
+  echo "error: config file not found: $config" >&2
+  exit 1
+fi
+basedir="$(cd "$(dirname "$config")" && pwd)"
+
+# 乱数シード (同一秒内の連続実行でも結果が変わるよう PID と $RANDOM を混ぜる)
+seed=$(( ($(date +%s) + $$ * 32768 + RANDOM) % 2147483647 ))
+
+awk -v seed="$seed" -v basedir="$basedir" -v sep="$sep" '
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+BEGIN { srand(seed); out = ""; n_out = 0; status = 0 }
+{
+  line = $0
+  sub(/\r$/, "", line)
+  if (line ~ /^[ \t]*$/ || line ~ /^[ \t]*#/) next
+
+  # タブがあればタブ区切り (ファイル名に空白を含められる)、なければ空白区切り
+  if (index(line, "\t") > 0) {
+    nf = split(line, f, "\t")
+    file = trim(f[1]); prob = (nf >= 2) ? trim(f[nf]) : ""
+  } else {
+    nf = split(trim(line), f, /[ ]+/)
+    file = f[1]; prob = (nf >= 2) ? f[nf] : ""
+  }
+  if (prob == "") prob = 1.0
+  if (prob !~ /^[0-9]*\.?[0-9]+$/) {
+    printf("error: invalid probability \"%s\" at %s:%d\n", prob, FILENAME, FNR) > "/dev/stderr"
+    status = 1; exit 1
+  }
+
+  # 採用チェック
+  if (rand() >= prob + 0) next
+
+  path = (substr(file, 1, 1) == "/") ? file : basedir "/" file
+  cnt = 0
+  while ((r = (getline p < path)) > 0) {
+    sub(/\r$/, "", p)
+    if (p ~ /^[ \t]*$/) continue
+    phrases[++cnt] = p
+  }
+  if (r < 0) {
+    printf("error: cannot read phrase file: %s\n", path) > "/dev/stderr"
+    status = 1; exit 1
+  }
+  close(path)
+  if (cnt == 0) next
+
+  pick = phrases[int(rand() * cnt) + 1]
+  out = (n_out++ == 0) ? pick : out sep pick
+}
+END { if (status == 0) print out; exit status }
+' "$config"
