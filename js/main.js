@@ -1,382 +1,276 @@
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', () => {
+    decorateLogo();
     initializeApp();
     attachEventListeners();
+    updateSoundButtons();
 });
 
 function initializeApp() {
-    console.log('Initializing app...');
     kanaGame.updateTopScreen();
-    
-    const loadPromises = [
+
+    Promise.all([
         kanaGame.loadQuestions(1),
         kanaGame.loadMasterTestQuestions()
-    ];
-    
-    Promise.all(loadPromises).then(results => {
-        const [questionsLoaded, masterTestLoaded] = results;
+    ]).then(([questionsLoaded, masterTestLoaded]) => {
         if (!questionsLoaded) {
-            console.error('Failed to load questions during initialization');
-            showErrorMessage('問題データの読み込みに失敗しました。');
+            showToast('もんだいの よみこみに しっぱいしました。');
         } else if (!masterTestLoaded) {
-            console.error('Failed to load master test questions');
-            showErrorMessage('マスターテストデータの読み込みに失敗しました。');
-        } else {
-            console.log('App initialized successfully');
+            showToast('マスターテストの よみこみに しっぱいしました。');
         }
     }).catch(error => {
         console.error('Initialization error:', error);
-        showErrorMessage('アプリの初期化に失敗しました。');
+        showToast('アプリの じゅんびに しっぱいしました。');
     });
 }
 
-function showErrorMessage(message) {
-    const errorDiv = document.createElement('div');
-    errorDiv.style.cssText = `
-        position: fixed;
-        top: 20px;
-        left: 50%;
-        transform: translateX(-50%);
-        background: #f44336;
-        color: white;
-        padding: 15px 25px;
-        border-radius: 10px;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.2);
-        z-index: 1000;
-        font-size: 1rem;
-        max-width: 90%;
-        text-align: center;
-    `;
-    errorDiv.textContent = message;
-    document.body.appendChild(errorDiv);
-    
-    setTimeout(() => {
-        if (errorDiv.parentNode) {
-            errorDiv.parentNode.removeChild(errorDiv);
-        }
-    }, 5000);
+// ロゴの文字を 1文字ずつ ぴょこぴょこ させる
+function decorateLogo() {
+    ['logo-line1', 'logo-line2'].forEach((id, line) => {
+        const el = document.getElementById(id);
+        const text = el.textContent;
+        el.textContent = '';
+        [...text].forEach((ch, i) => {
+            const span = document.createElement('span');
+            span.className = 'logo-char';
+            span.textContent = ch;
+            span.style.setProperty('--d', `${(i + line * 3) * 0.08}s`);
+            el.appendChild(span);
+        });
+    });
 }
 
+function showToast(message) {
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.textContent = message;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 4000);
+}
+
+// ---------- ゲーム内ダイアログ（confirm の代わり） ----------
+let modalResolver = null;
+
+function showModal({ icon = '❓', title = '', body = '', okText = 'はい', cancelText = 'やめる', danger = false }) {
+    document.getElementById('modal-icon').textContent = icon;
+    document.getElementById('modal-title').textContent = title;
+    document.getElementById('modal-body').textContent = body;
+    const ok = document.getElementById('modal-ok');
+    ok.textContent = okText;
+    ok.className = `game-button ${danger ? 'red' : 'yellow'}`;
+    document.getElementById('modal-cancel').textContent = cancelText;
+    document.getElementById('modal').classList.remove('hidden');
+    sound.play('tap');
+    document.getElementById('modal-cancel').focus();
+    return new Promise(resolve => {
+        modalResolver = resolve;
+    });
+}
+
+function closeModal(result) {
+    document.getElementById('modal').classList.add('hidden');
+    if (modalResolver) {
+        const resolve = modalResolver;
+        modalResolver = null;
+        resolve(result);
+    }
+}
+
+function isOpen(id) {
+    return !document.getElementById(id).classList.contains('hidden');
+}
+
+// ---------- イベント ----------
 function attachEventListeners() {
-    const startButton = document.getElementById('start-button');
-    const masterTestButton = document.getElementById('master-test-button');
-    const resetButton = document.getElementById('reset-button');
-    const hintButton = document.getElementById('hint-button');
-    const audioButton = document.getElementById('audio-button');
-    const retryButton = document.getElementById('retry-button');
-    const homeButton = document.getElementById('home-button');
-    const rankupOkButton = document.getElementById('rankup-ok');
-    const characterElement = document.getElementById('character');
-    
-    // マスターテスト関連
-    const masterHintButton = document.getElementById('master-hint-button');
-    const masterAudioButton = document.getElementById('master-audio-button');
-    const masterCompleteOkButton = document.getElementById('master-complete-ok');
+    const on = (id, handler) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('click', handler);
+    };
 
-    if (startButton) {
-        startButton.addEventListener('click', startNewGame);
-    }
+    on('start-button', startNewGame);
+    on('master-test-button', startMasterTest);
+    on('reset-button', resetGameData);
+    on('hint-button', () => kanaGame.showHint());
+    on('audio-button', () => kanaGame.playQuestionAudio());
+    on('retry-button', () => { sound.play('tap'); kanaGame.retry(); });
+    on('home-button', () => { sound.play('tap'); kanaGame.returnToTop(); });
+    on('rankup-ok', () => { sound.play('tap'); kanaGame.hideRankUp(); });
+    on('master-complete-ok', () => { sound.play('tap'); kanaGame.returnToTop(); });
+    on('gameover-retry', () => { kanaGame.hideGameOver(); kanaGame.startMasterTest(); });
+    on('gameover-home', () => { sound.play('tap'); kanaGame.returnToTop(); });
+    on('quit-button', quitBattle);
+    on('character', playCharacterAnimation);
+    on('modal-ok', () => closeModal(true));
+    on('modal-cancel', () => closeModal(false));
 
-    if (masterTestButton) {
-        masterTestButton.addEventListener('click', startMasterTest);
-    }
+    on('se-toggle', () => {
+        sound.setSe(!sound.seEnabled);
+        sound.play('tap');
+        updateSoundButtons();
+    });
+    on('bgm-toggle', () => {
+        sound.setBgm(!sound.bgmEnabled);
+        updateSoundButtons();
+    });
 
-    if (resetButton) {
-        resetButton.addEventListener('click', resetGameData);
-    }
-
-    if (hintButton) {
-        hintButton.addEventListener('click', () => {
-            kanaGame.showHint();
-        });
-    }
-
-    if (masterHintButton) {
-        masterHintButton.addEventListener('click', () => {
-            kanaGame.showMasterTestHint();
-        });
-    }
-
-    if (audioButton) {
-        audioButton.addEventListener('click', () => {
-            kanaGame.playQuestionAudio();
-        });
-    }
-
-    if (masterAudioButton) {
-        masterAudioButton.addEventListener('click', () => {
-            kanaGame.playMasterTestAudio();
-        });
-    }
-
-    if (retryButton) {
-        retryButton.addEventListener('click', () => {
-            kanaGame.retry();
-        });
-    }
-
-    if (homeButton) {
-        homeButton.addEventListener('click', () => {
-            kanaGame.returnToTop();
-        });
-    }
-
-    if (rankupOkButton) {
-        rankupOkButton.addEventListener('click', () => {
-            kanaGame.showResultScreen();
-        });
-    }
-
-    if (masterCompleteOkButton) {
-        masterCompleteOkButton.addEventListener('click', () => {
-            kanaGame.returnToTop();
-        });
-    }
-
-    if (characterElement) {
-        characterElement.addEventListener('click', () => {
-            playCharacterAnimation();
-        });
-    }
-
+    // ブラウザは ユーザー操作の あとでないと 音を出せないので、最初のタップで BGM を開始
+    document.addEventListener('pointerdown', () => sound.startBgm(), { once: true });
     document.addEventListener('keydown', handleKeyboardInput);
 }
 
-function startNewGame() {
-    const gameData = gameStorage.loadGameData();
-    let level = 1;
-    
-    if (gameData.totalCorrect >= 60) {
-        level = 3;
-    } else if (gameData.totalCorrect >= 20) {
-        level = 2;
-    }
-
-    kanaGame.loadQuestions(level).then(success => {
-        if (success) {
-            kanaGame.isMasterTest = false;
-            kanaGame.switchScreen('game-screen');
-            kanaGame.startGame();
-        } else {
-            alert('ゲームの開始に失敗しました。');
-        }
-    });
+function updateSoundButtons() {
+    const se = document.getElementById('se-toggle');
+    se.textContent = sound.seEnabled ? '🔊' : '🔇';
+    se.classList.toggle('off', !sound.seEnabled);
+    se.setAttribute('aria-pressed', String(sound.seEnabled));
+    const bgm = document.getElementById('bgm-toggle');
+    bgm.classList.toggle('off', !sound.bgmEnabled);
+    bgm.setAttribute('aria-pressed', String(sound.bgmEnabled));
 }
 
-function startMasterTest() {
-    if (kanaGame.masterTestQuestions.length === 0) {
-        alert('マスターテストデータが読み込まれていません。');
+let starting = false;
+
+async function startNewGame() {
+    if (starting) return;
+    starting = true;
+    sound.play('tap');
+    const gameData = gameStorage.loadGameData();
+    const level = kanaGame.getLevelForTotal(gameData.totalCorrect);
+
+    const success = await kanaGame.loadQuestions(level);
+    starting = false;
+    if (success) {
+        kanaGame.startGame();
+    } else {
+        showToast('ゲームを はじめられませんでした。');
+    }
+}
+
+async function startMasterTest() {
+    sound.play('tap');
+    if (kanaGame.allQuestions.length === 0) {
+        showToast('マスターテストの じゅんびが できていません。');
         return;
     }
-    
-    const confirmed = confirm('マスターテストを開始しますか？\n20問連続正解が必要で、間違えたら最初からやり直しです。');
-    if (confirmed) {
-        kanaGame.switchScreen('master-test-screen');
-        kanaGame.startMasterTest();
+    const ok = await showModal({
+        icon: '🐉',
+        title: 'ボスに ちょうせん する？',
+        body: '20もん れんぞくで せいかい すると マスターに なれるよ。1かい まちがえたら さいしょから やりなおし！',
+        okText: 'ちょうせん！',
+        cancelText: 'やめる'
+    });
+    if (ok) kanaGame.startMasterTest();
+}
+
+async function quitBattle() {
+    const ok = await showModal({
+        icon: '🏳️',
+        title: 'ぼうけんを やめる？',
+        body: 'タイトルに もどります。いまの ステージの きろくは のこりません。',
+        okText: 'やめる',
+        cancelText: 'つづける'
+    });
+    if (ok) kanaGame.returnToTop();
+}
+
+async function resetGameData() {
+    const first = await showModal({
+        icon: '🗑️',
+        title: 'きろくを けしますか？',
+        body: 'せいかいすう・ランク・おうかん・スタンプが ぜんぶ きえます。もとに もどせません。',
+        okText: 'けす',
+        cancelText: 'やめる',
+        danger: true
+    });
+    if (!first) return;
+
+    const second = await showModal({
+        icon: '⚠️',
+        title: 'ほんとうに けしますか？',
+        body: 'もう いちど かくにん します。',
+        okText: 'ほんとうに けす',
+        cancelText: 'やめる',
+        danger: true
+    });
+    if (!second) return;
+
+    if (gameStorage.resetData()) {
+        kanaGame.updateTopScreen();
+        kanaGame.popText('きろくを けしました', 'good', 'あたらしく はじめよう！');
+    } else {
+        showToast('きろくの さくじょに しっぱい しました。');
     }
 }
 
-function resetGameData() {
-    const confirmed = confirm('すべての きろくを けしますか？\n・せいかいすう\n・ランク\n・おうかん\n・スタンプ\n\nこの そうさは もとに もどせません。');
-    
-    if (confirmed) {
-        const doubleConfirmed = confirm('ほんとうに きろくを けしますか？\nもう いちど かくにんします。');
-        
-        if (doubleConfirmed) {
-            const success = gameStorage.resetData();
-            
-            if (success) {
-                // 成功時のエフェクト
-                showResetSuccessMessage();
-                
-                // 画面を更新
-                setTimeout(() => {
-                    kanaGame.updateTopScreen();
-                }, 1500);
-            } else {
-                alert('きろくの さくじょに しっぱい しました。');
-            }
-        }
-    }
-}
-
-function showResetSuccessMessage() {
-    const resetMessage = document.createElement('div');
-    resetMessage.style.cssText = `
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background: linear-gradient(45deg, #4CAF50, #81C784);
-        color: white;
-        padding: 30px 40px;
-        border-radius: 20px;
-        box-shadow: 0 8px 30px rgba(0,0,0,0.3);
-        z-index: 1000;
-        text-align: center;
-        font-size: 1.3rem;
-        font-weight: bold;
-        animation: resetSuccess 1.5s ease forwards;
-    `;
-    resetMessage.innerHTML = `
-        <div style="font-size: 2rem; margin-bottom: 10px;">✅</div>
-        <div>きろくを けしました！</div>
-        <div style="font-size: 1rem; margin-top: 10px;">あたらしく はじめましょう</div>
-    `;
-    
-    document.body.appendChild(resetMessage);
-    
-    setTimeout(() => {
-        if (resetMessage.parentNode) {
-            resetMessage.parentNode.removeChild(resetMessage);
-        }
-    }, 1500);
-}
+const CHARACTER_LINES = [
+    'がんばろう！', 'いっしょに ぼうけん しよう！', 'ちいさい「っ」を さがそう！',
+    'ゃ・ゅ・ょ は ともだち！', 'きょうも がんばってるね！', 'つんつん しないで〜'
+];
 
 function playCharacterAnimation() {
     const character = document.getElementById('character');
-    if (character) {
-        character.style.animation = 'none';
-        character.offsetHeight;
-        character.style.animation = 'bounce 0.6s ease';
-        
-        setTimeout(() => {
-            character.style.animation = 'bounce 2s infinite';
-        }, 600);
-    }
+    const speech = document.getElementById('character-speech');
+    const level = character.className.match(/level-\d/)?.[0] || 'level-1';
+    kanaGame.restartAnimation(character, `character ${level} jump`);
+    speech.textContent = CHARACTER_LINES[Math.floor(Math.random() * CHARACTER_LINES.length)];
+    kanaGame.restartAnimation(speech, 'speech show');
+    sound.play('appear');
 }
 
+// ---------- キーボード ----------
 function handleKeyboardInput(event) {
-    const currentScreen = document.querySelector('.screen.active');
-    if (!currentScreen) return;
+    if (event.repeat) return;
+    const key = event.key;
 
-    const screenId = currentScreen.id;
+    if (isOpen('modal')) {
+        if (key === 'Escape') closeModal(false);
+        return; // Enter はフォーカス中のボタンに任せる
+    }
+    if (isOpen('rankup-overlay')) {
+        if (key === 'Enter' || key === ' ') {
+            event.preventDefault();
+            kanaGame.hideRankUp();
+        }
+        return;
+    }
+    if (isOpen('gameover-overlay')) return;
 
-    switch (screenId) {
+    const current = document.querySelector('.screen.active');
+    if (!current) return;
+    // ボタンに フォーカスが ある時の Enter/スペースは ブラウザの 標準動作に まかせる
+    const onButton = document.activeElement && document.activeElement.tagName === 'BUTTON';
+
+    switch (current.id) {
         case 'top-screen':
-            if (event.key === 'Enter' || event.key === ' ') {
+            if ((key === 'Enter' || key === ' ') && !onButton) {
                 event.preventDefault();
                 startNewGame();
             }
             break;
 
-        case 'game-screen':
-            if (event.key === 'h' || event.key === 'H') {
-                event.preventDefault();
+        case 'battle-screen':
+            if (key === 'h' || key === 'H') {
                 kanaGame.showHint();
-            } else if (event.key === 's' || event.key === 'S') {
-                event.preventDefault();
+            } else if (key === 's' || key === 'S') {
                 kanaGame.playQuestionAudio();
-            } else if (['1', '2', '3', '4'].includes(event.key)) {
-                event.preventDefault();
-                const optionButtons = document.querySelectorAll('.option-button');
-                const index = parseInt(event.key) - 1;
-                if (optionButtons[index] && !optionButtons[index].classList.contains('disabled')) {
-                    optionButtons[index].click();
-                }
+            } else if (key === 'Escape') {
+                quitBattle();
+            } else if (['1', '2', '3', '4'].includes(key)) {
+                const buttons = document.querySelectorAll('#options-container .option-button');
+                const button = buttons[parseInt(key, 10) - 1];
+                if (button && !button.classList.contains('disabled')) button.click();
             }
             break;
 
         case 'result-screen':
-            if (event.key === 'r' || event.key === 'R') {
-                event.preventDefault();
+            if (key === 'r' || key === 'R') {
                 kanaGame.retry();
-            } else if (event.key === 'h' || event.key === 'H') {
-                event.preventDefault();
+            } else if (key === 'h' || key === 'H') {
                 kanaGame.returnToTop();
             }
             break;
-
-        case 'rankup-screen':
-            if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                kanaGame.showResultScreen();
-            }
-            break;
     }
 }
 
-function showLoadingSpinner() {
-    const spinner = document.createElement('div');
-    spinner.id = 'loading-spinner';
-    spinner.style.cssText = `
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background: white;
-        padding: 20px;
-        border-radius: 10px;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.1);
-        z-index: 1000;
-        text-align: center;
-        font-size: 1.2rem;
-        color: #333;
-    `;
-    spinner.innerHTML = '読み込み中...<br>🌀';
-    document.body.appendChild(spinner);
-}
-
-function hideLoadingSpinner() {
-    const spinner = document.getElementById('loading-spinner');
-    if (spinner) {
-        spinner.remove();
-    }
-}
-
-window.addEventListener('beforeunload', function() {
-    const gameData = gameStorage.loadGameData();
-    gameStorage.saveGameData({
-        ...gameData,
-        lastPlayDate: new Date().toISOString().split('T')[0]
-    });
+window.addEventListener('beforeunload', () => {
+    gameStorage.saveGameData({ lastPlayDate: new Date().toISOString().split('T')[0] });
 });
-
-// Service Worker registration removed for now
-
-function createConfetti() {
-    const colors = ['#ff6b6b', '#4ecdc4', '#45b7d1', '#f9ca24', '#f0932b', '#eb4d4b'];
-    const confettiContainer = document.createElement('div');
-    confettiContainer.style.cssText = `
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        pointer-events: none;
-        z-index: 1000;
-    `;
-    
-    for (let i = 0; i < 50; i++) {
-        const confetti = document.createElement('div');
-        confetti.style.cssText = `
-            position: absolute;
-            width: 10px;
-            height: 10px;
-            background: ${colors[Math.floor(Math.random() * colors.length)]};
-            left: ${Math.random() * 100}%;
-            animation: confetti-fall 3s linear forwards;
-            animation-delay: ${Math.random() * 3}s;
-        `;
-        confettiContainer.appendChild(confetti);
-    }
-    
-    document.body.appendChild(confettiContainer);
-    setTimeout(() => confettiContainer.remove(), 6000);
-}
-
-const style = document.createElement('style');
-style.textContent = `
-    @keyframes confetti-fall {
-        0% {
-            transform: translateY(-100vh) rotate(0deg);
-            opacity: 1;
-        }
-        100% {
-            transform: translateY(100vh) rotate(720deg);
-            opacity: 0;
-        }
-    }
-`;
-document.head.appendChild(style);
-
-window.createConfetti = createConfetti;

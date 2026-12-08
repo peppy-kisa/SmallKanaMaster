@@ -1,5 +1,39 @@
+// ステージ（難易度）ごとの演出データ
+const STAGES = {
+    1: {
+        label: 'STAGE 1',
+        name: 'はじまりの もり',
+        enemies: [
+            ['🐛', 'いもむしん'], ['🐌', 'のろのろん'], ['🐸', 'ケロすけ'],
+            ['🦔', 'ちくちくん'], ['🐝', 'ぶんぶん'], ['🐞', 'てんとうん']
+        ]
+    },
+    2: {
+        label: 'STAGE 2',
+        name: 'ふしぎな どうくつ',
+        enemies: [
+            ['👻', 'おばけっち'], ['🦇', 'こうもりん'], ['🐙', 'たこたこ'],
+            ['🦂', 'さそりん'], ['🕷️', 'くもすけ'], ['🦀', 'カニカニ']
+        ]
+    },
+    3: {
+        label: 'STAGE 3',
+        name: 'かざんの おしろ',
+        enemies: [
+            ['🦖', 'ガオザウルス'], ['🐊', 'ワニワニ'], ['🦈', 'サメキング'],
+            ['🐍', 'にょろにょろ'], ['👹', 'おにまる'], ['🦂', 'どくさそり']
+        ]
+    }
+};
+
+const BOSS = { emoji: '🐉', name: 'もじドラゴン' };
+const MASTER_QUESTION_COUNT = 20;
+
+const PRAISE = ['せいかい！', 'ナイス！', 'すごい！', 'やったね！', 'かんぺき！'];
+
 class KanaGame {
     constructor() {
+        this.mode = 'normal';           // 'normal' | 'master'
         this.questions = [];
         this.currentQuestionIndex = 0;
         this.correctAnswers = 0;
@@ -7,28 +41,64 @@ class KanaGame {
         this.totalQuestions = 5;
         this.currentLevel = 1;
         this.isAnswering = false;
-        this.isMasterTest = false;
-        this.masterTestQuestions = [];
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.enemyOrder = [];
+        this.questionCache = {};
+        this.allQuestions = [];
+        this.timers = new Set();
+        this.lastResult = null;
+    }
+
+    // ---------- タイマー管理（途中でやめた時に全部止める） ----------
+    later(fn, ms) {
+        const id = setTimeout(() => {
+            this.timers.delete(id);
+            fn();
+        }, ms);
+        this.timers.add(id);
+        return id;
+    }
+
+    clearTimers() {
+        this.timers.forEach(id => clearTimeout(id));
+        this.timers.clear();
+    }
+
+    // ---------- データ読み込み ----------
+    async fetchLevel(level) {
+        if (this.questionCache[level]) return this.questionCache[level];
+        const response = await fetch(`data/questions-level${level}.json`);
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        const data = await response.json();
+        this.questionCache[level] = data.questions;
+        return data.questions;
     }
 
     async loadQuestions(level = 1) {
         try {
-            console.log(`Loading questions for level ${level}`);
-            const response = await fetch(`data/questions-level${level}.json`);
-            
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-            
-            const data = await response.json();
-            console.log(`Loaded ${data.questions.length} questions`);
-            
-            this.questions = this.shuffleArray(data.questions).slice(0, this.totalQuestions);
+            const questions = await this.fetchLevel(level);
+            this.questions = this.shuffleArray(questions).slice(0, 5);
             this.currentLevel = level;
             return true;
         } catch (error) {
             console.error('Failed to load questions:', error);
-            console.error('Error details:', error.message);
+            return false;
+        }
+    }
+
+    async loadMasterTestQuestions() {
+        try {
+            const all = [];
+            for (let level = 1; level <= 3; level++) {
+                all.push(...await this.fetchLevel(level));
+            }
+            this.allQuestions = all;
+            return true;
+        } catch (error) {
+            console.error('Failed to load master test questions:', error);
             return false;
         }
     }
@@ -42,672 +112,647 @@ class KanaGame {
         return shuffled;
     }
 
+    getLevelForTotal(total) {
+        if (total >= 60) return 3;
+        if (total >= 20) return 2;
+        return 1;
+    }
+
+    // ---------- ゲーム開始 ----------
     startGame() {
+        this.mode = 'normal';
+        this.totalQuestions = this.questions.length;
+        this.resetRun();
+        this.enemyOrder = this.shuffleArray(STAGES[this.currentLevel].enemies);
+        this.setupBattleScreen();
+        this.switchScreen('battle-screen');
+
+        const stage = STAGES[this.currentLevel];
+        sound.play('start');
+        this.showBanner(`<div class="pixel">${stage.label}</div><div>${stage.name}</div><div class="banner-go pixel">START!</div>`, 'stage');
+        this.later(() => this.displayQuestion(), 1500);
+    }
+
+    startMasterTest() {
+        if (this.allQuestions.length === 0) return false;
+        this.mode = 'master';
+        this.questions = this.shuffleArray(this.allQuestions).slice(0, MASTER_QUESTION_COUNT);
+        this.totalQuestions = this.questions.length;
+        this.resetRun();
+        this.setupBattleScreen();
+        this.switchScreen('battle-screen');
+
+        sound.play('boss');
+        this.showBanner('<div class="pixel warning">WARNING!</div><div>ボスが あらわれた！</div><div class="banner-small">20もん れんぞく せいかいで たおせ！</div>', 'boss');
+        this.later(() => this.displayQuestion(), 2000);
+        return true;
+    }
+
+    resetRun() {
+        this.clearTimers();
         this.currentQuestionIndex = 0;
         this.correctAnswers = 0;
         this.gameResults = [];
         this.isAnswering = false;
-        this.displayQuestion();
+        this.combo = 0;
+        this.maxCombo = 0;
     }
 
+    setupBattleScreen() {
+        const screen = document.getElementById('battle-screen');
+        const isMaster = this.mode === 'master';
+        screen.classList.toggle('boss-mode', isMaster);
+        screen.dataset.level = isMaster ? 'boss' : String(this.currentLevel);
+
+        document.getElementById('stage-label').textContent = isMaster ? 'BOSS BATTLE' : STAGES[this.currentLevel].label;
+        document.getElementById('stage-name').textContent = isMaster ? 'マスターテスト' : STAGES[this.currentLevel].name;
+        document.getElementById('total-questions').textContent = this.totalQuestions;
+        document.getElementById('lives').classList.toggle('hidden', !isMaster);
+        document.getElementById('lives').textContent = '❤️';
+        this.updateCombo();
+
+        // 進行トラック
+        const track = document.getElementById('wave-track');
+        track.innerHTML = '';
+        track.classList.toggle('compact', isMaster);
+        for (let i = 0; i < this.totalQuestions; i++) {
+            const pip = document.createElement('span');
+            pip.className = 'pip';
+            if (!isMaster) pip.textContent = this.enemyOrder[i % this.enemyOrder.length][0];
+            track.appendChild(pip);
+        }
+
+        // 敵の初期状態
+        const enemy = document.getElementById('enemy');
+        enemy.className = 'enemy hidden-enemy';
+        document.getElementById('enemy-hp').style.width = '100%';
+        document.getElementById('question-word').innerHTML = '';
+        document.getElementById('options-container').innerHTML = '';
+        document.getElementById('hint-display').classList.add('hidden');
+        document.getElementById('steal-text').textContent = '';
+    }
+
+    // ---------- 出題 ----------
     displayQuestion() {
         if (this.currentQuestionIndex >= this.questions.length) {
-            this.endGame();
+            if (this.mode === 'master') this.completeMasterTest();
+            else this.endGame();
             return;
         }
 
         const question = this.questions[this.currentQuestionIndex];
-        const questionWordElement = document.getElementById('question-word');
-        const currentQuestionElement = document.getElementById('current-question');
-        const progressBar = document.getElementById('progress-bar');
-        const hintDisplay = document.getElementById('hint-display');
-        const optionsContainer = document.getElementById('options-container');
+        const isMaster = this.mode === 'master';
 
-        questionWordElement.textContent = question.display;
-        currentQuestionElement.textContent = this.currentQuestionIndex + 1;
-        
-        const progressPercent = ((this.currentQuestionIndex + 1) / this.totalQuestions) * 100;
-        progressBar.style.width = `${progressPercent}%`;
+        document.getElementById('current-question').textContent = this.currentQuestionIndex + 1;
+        document.querySelectorAll('#wave-track .pip').forEach((pip, i) => {
+            pip.classList.toggle('current', i === this.currentQuestionIndex);
+        });
 
-        hintDisplay.classList.add('hidden');
+        // 敵の登場
+        const [emoji, name] = isMaster
+            ? [BOSS.emoji, BOSS.name]
+            : this.enemyOrder[this.currentQuestionIndex % this.enemyOrder.length];
+        const enemy = document.getElementById('enemy');
+        enemy.textContent = emoji;
+        document.getElementById('enemy-name').textContent = name;
+        document.getElementById('steal-text').textContent = `${name}が ちいさい もじを とった！`;
 
+        if (isMaster) {
+            const hpRatio = (this.totalQuestions - this.correctAnswers) / this.totalQuestions;
+            document.getElementById('enemy-hp').style.width = `${hpRatio * 100}%`;
+            if (this.currentQuestionIndex === 0) this.restartAnimation(enemy, 'enemy boss enter');
+            else enemy.className = 'enemy boss';
+        } else {
+            document.getElementById('enemy-hp').style.width = '100%';
+            this.restartAnimation(enemy, 'enemy enter');
+            sound.play('appear');
+        }
+
+        // 問題文（◯ を光るスロットにする）
+        const wordEl = document.getElementById('question-word');
+        wordEl.innerHTML = '';
+        question.display.split('').forEach(ch => {
+            const span = document.createElement('span');
+            if (ch === '◯') {
+                span.className = 'slot';
+                span.textContent = '？';
+            } else {
+                span.className = 'kana';
+                span.textContent = ch;
+            }
+            wordEl.appendChild(span);
+        });
+        this.restartAnimation(wordEl, 'question-word pop-in');
+
+        document.getElementById('hint-display').classList.add('hidden');
         this.displayOptions(question);
         this.isAnswering = true;
     }
 
     displayOptions(question) {
-        const optionsContainer = document.getElementById('options-container');
-        optionsContainer.innerHTML = '';
-
-        const shuffledOptions = this.shuffleArray(question.options);
-
-        shuffledOptions.forEach(option => {
+        const container = document.getElementById('options-container');
+        container.innerHTML = '';
+        this.shuffleArray(question.options).forEach((option, i) => {
             const button = document.createElement('button');
             button.className = 'option-button';
-            button.textContent = option;
-            button.addEventListener('click', () => this.selectAnswer(option, question.correctAnswer));
-            optionsContainer.appendChild(button);
+            button.dataset.answer = option;
+            button.style.setProperty('--i', i);
+            button.innerHTML = `<span class="key-label pixel">${i + 1}</span><span class="option-char"></span>`;
+            button.querySelector('.option-char').textContent = option;
+            button.addEventListener('click', () => this.selectAnswer(option));
+            container.appendChild(button);
         });
     }
 
-    selectAnswer(selectedAnswer, correctAnswer) {
+    // ---------- 回答 ----------
+    selectAnswer(selectedAnswer) {
         if (!this.isAnswering) return;
-        
         this.isAnswering = false;
+
         const question = this.questions[this.currentQuestionIndex];
+        const correctAnswer = question.correctAnswer;
         const isCorrect = selectedAnswer === correctAnswer;
-        
-        const optionButtons = document.querySelectorAll('.option-button');
-        optionButtons.forEach(button => {
+
+        document.querySelectorAll('#options-container .option-button').forEach(button => {
             button.classList.add('disabled');
-            if (button.textContent === correctAnswer) {
+            if (button.dataset.answer === correctAnswer) {
                 button.classList.add('correct');
-            } else if (button.textContent === selectedAnswer && !isCorrect) {
+            } else if (button.dataset.answer === selectedAnswer) {
                 button.classList.add('incorrect');
             }
         });
 
-        if (isCorrect) {
-            this.correctAnswers++;
-            this.playSound('correct');
-            this.showCorrectEffect();
-        } else {
-            this.playSound('incorrect');
-            this.showIncorrectEffect();
+        // スロットに正しい文字を入れる
+        const slot = document.querySelector('#question-word .slot');
+        if (slot) {
+            slot.textContent = correctAnswer;
+            slot.classList.add(isCorrect ? 'filled' : 'revealed');
         }
 
-        this.gameResults.push({
-            question: question,
-            selectedAnswer: selectedAnswer,
-            isCorrect: isCorrect
-        });
+        const pip = document.querySelectorAll('#wave-track .pip')[this.currentQuestionIndex];
+        if (pip) {
+            pip.classList.remove('current');
+            pip.classList.add(isCorrect ? 'win' : 'lose');
+            if (this.mode === 'normal') pip.textContent = isCorrect ? '⭕' : '✖';
+        }
 
-        setTimeout(() => {
+        this.gameResults.push({ question, selectedAnswer, isCorrect });
+
+        if (isCorrect) {
+            this.onCorrect(question);
+        } else {
+            this.onIncorrect(question);
+        }
+    }
+
+    onCorrect(question) {
+        this.correctAnswers++;
+        this.combo++;
+        this.maxCombo = Math.max(this.maxCombo, this.combo);
+        this.updateCombo(true);
+
+        const enemy = document.getElementById('enemy');
+        const isMaster = this.mode === 'master';
+        const isLast = this.currentQuestionIndex === this.totalQuestions - 1;
+
+        sound.play('correct');
+        this.slashEffect();
+        this.later(() => sound.play('slash'), 80);
+
+        this.restartAnimation(enemy, isMaster ? 'enemy boss hit' : 'enemy hit');
+
+        if (isMaster) {
+            const hpRatio = (this.totalQuestions - this.correctAnswers) / this.totalQuestions;
+            document.getElementById('enemy-hp').style.width = `${hpRatio * 100}%`;
+            this.damageNumber('-1');
+        } else {
+            document.getElementById('enemy-hp').style.width = '0%';
+            this.later(() => {
+                sound.play('defeat');
+                enemy.className = 'enemy defeated';
+                this.burstAtElement(enemy, { chars: ['⭐', '✨', '💫'], count: 12 });
+                this.damageNumber('+1 EXP', 'exp');
+            }, 350);
+        }
+
+        const praise = this.combo >= 3 ? `${this.combo} れんぞく！` : PRAISE[Math.floor(Math.random() * PRAISE.length)];
+        this.popText(praise, 'good');
+        if (this.combo >= 2) this.later(() => sound.play('combo'), 250);
+
+        const delay = isMaster && isLast ? 400 : 1700;
+        this.later(() => {
             this.currentQuestionIndex++;
             this.displayQuestion();
-        }, 2500);
+        }, delay);
+    }
+
+    onIncorrect(question) {
+        this.combo = 0;
+        this.updateCombo();
+
+        const enemy = document.getElementById('enemy');
+        const isMaster = this.mode === 'master';
+
+        sound.play('wrong');
+        this.restartAnimation(enemy, isMaster ? 'enemy boss attack' : 'enemy attack');
+        this.later(() => {
+            sound.play('hurt');
+            this.shakeScreen();
+            this.flash('red');
+        }, 250);
+
+        this.popText('おしい！', 'bad', `こたえは「${question.word}」`);
+
+        if (isMaster) {
+            document.getElementById('lives').textContent = '💔';
+            this.later(() => this.failMasterTest(question), 1800);
+            return;
+        }
+
+        this.later(() => {
+            enemy.className = 'enemy escape';
+        }, 1200);
+        this.later(() => {
+            this.currentQuestionIndex++;
+            this.displayQuestion();
+        }, 2600);
+    }
+
+    updateCombo(bump = false) {
+        const combo = document.getElementById('combo');
+        if (this.combo >= 2) {
+            combo.classList.remove('hidden');
+            document.getElementById('combo-count').textContent = this.combo;
+            if (bump) this.restartAnimation(combo, 'combo bump');
+        } else {
+            combo.className = 'combo hidden';
+        }
     }
 
     showHint() {
+        if (!this.isAnswering) return;
         const question = this.questions[this.currentQuestionIndex];
-        const hintDisplay = document.getElementById('hint-display');
-        const hintText = document.getElementById('hint-text');
-        
-        hintText.textContent = question.hint;
-        hintDisplay.classList.remove('hidden');
+        document.getElementById('hint-text').textContent = question.hint;
+        const hint = document.getElementById('hint-display');
+        hint.classList.remove('hidden');
+        this.restartAnimation(hint, 'hint-bubble pop-in');
+        sound.play('tap');
     }
 
     playQuestionAudio() {
         const question = this.questions[this.currentQuestionIndex];
-        if ('speechSynthesis' in window) {
-            const utterance = new SpeechSynthesisUtterance(question.word);
-            utterance.lang = 'ja-JP';
-            utterance.rate = 0.8;
-            speechSynthesis.speak(utterance);
-        }
+        if (!question || !('speechSynthesis' in window)) return;
+        speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(question.word);
+        utterance.lang = 'ja-JP';
+        utterance.rate = 0.8;
+        speechSynthesis.speak(utterance);
     }
 
-    showCorrectEffect() {
-        this.createFloatingText('せいかい！', '#4CAF50', '🎉');
-        this.createSparkles();
-        this.animateScore('+1');
-    }
-
-    showIncorrectEffect() {
-        this.createFloatingText('ざんねん...', '#F44336', '😅');
-        this.shakeScreen();
-    }
-
-    createFloatingText(text, color, emoji) {
-        const floatingText = document.createElement('div');
-        floatingText.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            font-size: 2.5rem;
-            font-weight: bold;
-            color: ${color};
-            z-index: 1000;
-            pointer-events: none;
-            text-align: center;
-            animation: floatUp 2s ease-out forwards;
-        `;
-        floatingText.innerHTML = `${emoji}<br>${text}`;
-        document.body.appendChild(floatingText);
-
-        setTimeout(() => {
-            if (floatingText.parentNode) {
-                floatingText.parentNode.removeChild(floatingText);
-            }
-        }, 2000);
-    }
-
-    createSparkles() {
-        const sparkleCount = 8;
-        for (let i = 0; i < sparkleCount; i++) {
-            setTimeout(() => {
-                const sparkle = document.createElement('div');
-                sparkle.style.cssText = `
-                    position: fixed;
-                    width: 6px;
-                    height: 6px;
-                    background: #FFD700;
-                    border-radius: 50%;
-                    pointer-events: none;
-                    z-index: 999;
-                    left: ${Math.random() * window.innerWidth}px;
-                    top: ${Math.random() * window.innerHeight}px;
-                    animation: sparkle 1s ease-out forwards;
-                `;
-                document.body.appendChild(sparkle);
-                
-                setTimeout(() => {
-                    if (sparkle.parentNode) {
-                        sparkle.parentNode.removeChild(sparkle);
-                    }
-                }, 1000);
-            }, i * 80);
-        }
-    }
-
-    showPerfectEffect() {
-        this.createGentleConfetti();
-        this.createFloatingText('パーフェクト！', '#FFD700', '🌟');
-    }
-
-    createGentleConfetti() {
-        const colors = ['#FFD700', '#FFA500', '#FF69B4', '#87CEEB'];
-        const confettiCount = 12;
-        
-        for (let i = 0; i < confettiCount; i++) {
-            setTimeout(() => {
-                const confetti = document.createElement('div');
-                confetti.style.cssText = `
-                    position: fixed;
-                    width: 8px;
-                    height: 8px;
-                    background: ${colors[Math.floor(Math.random() * colors.length)]};
-                    border-radius: 50%;
-                    pointer-events: none;
-                    z-index: 999;
-                    left: ${50 + (Math.random() - 0.5) * 60}%;
-                    top: 20%;
-                    animation: gentleFall 3s ease-out forwards;
-                `;
-                document.body.appendChild(confetti);
-                
-                setTimeout(() => {
-                    if (confetti.parentNode) {
-                        confetti.parentNode.removeChild(confetti);
-                    }
-                }, 3000);
-            }, i * 150);
-        }
-    }
-
-    animateScore(scoreText) {
-        const gameScreen = document.getElementById('game-screen');
-        if (!gameScreen) return;
-
-        const scoreAnimation = document.createElement('div');
-        scoreAnimation.style.cssText = `
-            position: absolute;
-            top: 20px;
-            right: 20px;
-            font-size: 2rem;
-            font-weight: bold;
-            color: #4CAF50;
-            z-index: 1000;
-            pointer-events: none;
-            animation: scoreFloat 2s ease-out forwards;
-        `;
-        scoreAnimation.textContent = scoreText;
-        gameScreen.appendChild(scoreAnimation);
-
-        setTimeout(() => {
-            if (scoreAnimation.parentNode) {
-                scoreAnimation.parentNode.removeChild(scoreAnimation);
-            }
-        }, 2000);
-    }
-
-    shakeScreen() {
-        const gameScreen = document.getElementById('game-screen');
-        if (gameScreen) {
-            gameScreen.style.animation = 'shake 0.5s ease-in-out';
-            setTimeout(() => {
-                gameScreen.style.animation = '';
-            }, 500);
-        }
-    }
-
-    playSound(type) {
-        const audio = document.getElementById(`${type}-sound`);
-        if (audio) {
-            audio.currentTime = 0;
-            audio.play().catch(e => {
-                console.log('Audio play failed:', e);
-            });
-        }
-    }
-
+    // ---------- 通常ステージ終了 ----------
     endGame() {
+        const before = gameStorage.loadGameData();
         const gameData = gameStorage.updateTotalCorrect(this.correctAnswers);
-        
-        if (this.correctAnswers === this.totalQuestions) {
-            this.playSound('perfect');
-            this.showPerfectEffect();
-        }
-
-        if (gameData.wasRankUp) {
-            setTimeout(() => {
-                this.showRankUpScreen(gameData.currentRank, gameData.rankBadge);
-            }, 1000);
-        } else {
-            this.showResultScreen();
-        }
+        this.lastResult = {
+            beforeTotal: before.totalCorrect,
+            afterTotal: gameData.totalCorrect,
+            wasRankUp: gameData.wasRankUp,
+            rank: gameData.currentRank,
+            badge: gameData.rankBadge,
+            characterLevel: gameData.characterLevel
+        };
+        this.later(() => this.showResultScreen(), 500);
     }
 
     showResultScreen() {
-        const resultScreen = document.getElementById('result-screen');
-        const correctCountElement = document.getElementById('correct-count');
-        const totalCountElement = document.getElementById('total-count');
-        const perfectBonus = document.getElementById('perfect-bonus');
-        const resultsList = document.getElementById('results-list');
+        const correct = this.correctAnswers;
+        const total = this.totalQuestions;
+        const result = this.lastResult;
+        const starCount = correct === total ? 3 : correct >= 3 ? 2 : correct >= 1 ? 1 : 0;
 
-        correctCountElement.textContent = this.correctAnswers;
-        totalCountElement.textContent = this.totalQuestions;
+        const titles = [
+            ['NICE TRY!', 'つぎは がんばろう！'],
+            ['GOOD!', 'ステージ クリア！'],
+            ['GREAT!', 'ステージ クリア！'],
+            ['PERFECT!', 'ぜんもん せいかい！']
+        ];
+        document.getElementById('result-title').textContent = titles[starCount][0];
+        document.getElementById('result-sub').textContent = titles[starCount][1];
+        document.getElementById('total-count').textContent = total;
+        document.getElementById('exp-gained').textContent = `+${correct}`;
 
-        if (this.correctAnswers === this.totalQuestions) {
-            perfectBonus.classList.remove('hidden');
-        } else {
-            perfectBonus.classList.add('hidden');
-        }
+        const scoreEl = document.getElementById('correct-count');
+        scoreEl.textContent = '0';
 
-        resultsList.innerHTML = '';
-        this.gameResults.forEach((result, index) => {
-            const resultItem = document.createElement('div');
-            resultItem.className = 'result-item';
-            
-            const wordElement = document.createElement('span');
-            wordElement.className = 'result-word';
-            wordElement.textContent = result.question.word;
-            
-            const statusElement = document.createElement('span');
-            statusElement.className = 'result-status';
-            statusElement.textContent = result.isCorrect ? '⭕' : '❌';
-            
-            resultItem.appendChild(wordElement);
-            resultItem.appendChild(statusElement);
-            resultsList.appendChild(resultItem);
+        // 星
+        const stars = document.querySelectorAll('#stars-row .big-star');
+        stars.forEach(star => star.classList.remove('on'));
+
+        // EXPバー
+        const fill = document.getElementById('result-exp-fill');
+        const rankText = document.getElementById('result-rank');
+        const beforeProg = gameStorage.getRankProgress(result.beforeTotal);
+        fill.style.transition = 'none';
+        fill.style.width = `${beforeProg.ratio * 100}%`;
+        rankText.textContent = '';
+
+        // パーフェクト
+        const perfect = document.getElementById('perfect-bonus');
+        perfect.className = 'perfect-bonus hidden';
+
+        // 結果リスト
+        const list = document.getElementById('results-list');
+        list.innerHTML = '';
+        this.gameResults.forEach((r, i) => {
+            const item = document.createElement('div');
+            item.className = `result-item ${r.isCorrect ? 'ok' : 'ng'}`;
+            item.style.setProperty('--i', i);
+            const mark = document.createElement('span');
+            mark.className = 'result-mark';
+            mark.textContent = r.isCorrect ? '⭕' : '✖';
+            const word = document.createElement('span');
+            word.className = 'result-word';
+            word.textContent = r.question.word;
+            item.append(mark, word);
+            list.appendChild(item);
         });
 
         this.switchScreen('result-screen');
-    }
+        sound.play(starCount >= 1 ? 'clear' : 'gameover');
 
-    showRankUpScreen(newRank, newBadge) {
-        const rankupScreen = document.getElementById('rankup-screen');
-        const newRankName = document.getElementById('new-rank-name');
-        const newRankBadge = document.getElementById('new-rank-badge');
+        // 演出タイムライン
+        let t = 600;
+        for (let i = 0; i < starCount; i++) {
+            this.later(() => {
+                stars[i].classList.add('on');
+                sound.play('star');
+                this.burstAtElement(stars[i], { chars: ['✨', '⭐'], count: 6 });
+            }, t + i * 350);
+        }
+        t += starCount * 350 + 200;
 
-        newRankName.textContent = newRank;
-        newRankBadge.textContent = newBadge;
+        for (let n = 1; n <= correct; n++) {
+            this.later(() => {
+                scoreEl.textContent = n;
+                this.restartAnimation(scoreEl, 'score-num bump');
+                sound.play('count');
+            }, t + n * 120);
+        }
+        t += correct * 120 + 200;
 
-        this.playSound('rankup');
-        this.switchScreen('rankup-screen');
-    }
+        this.later(() => {
+            const after = result.wasRankUp ? { ratio: 1, toNext: 0 } : gameStorage.getRankProgress(result.afterTotal);
+            fill.style.transition = '';
+            fill.style.width = `${after.ratio * 100}%`;
+            const prog = gameStorage.getRankProgress(result.afterTotal);
+            rankText.textContent = prog.toNext > 0
+                ? `つぎの ランクまで あと ${prog.toNext}`
+                : (result.wasRankUp ? 'ランクアップ！' : 'さいこうランク！');
+        }, t);
+        t += 900;
 
-    switchScreen(screenId) {
-        const screens = document.querySelectorAll('.screen');
-        screens.forEach(screen => screen.classList.remove('active'));
-        
-        const targetScreen = document.getElementById(screenId);
-        if (targetScreen) {
-            targetScreen.classList.add('active');
+        if (correct === total) {
+            this.later(() => {
+                perfect.classList.remove('hidden');
+                perfect.classList.add('slam');
+                sound.play('levelup');
+                this.confetti(30);
+            }, t);
+            t += 900;
+        }
+
+        if (result.wasRankUp) {
+            this.later(() => this.showRankUp(result), t + 300);
         }
     }
 
+    showRankUp(result) {
+        document.getElementById('new-rank-name').textContent = result.rank;
+        document.getElementById('new-rank-badge').textContent = result.badge;
+        document.getElementById('rankup-character').textContent = gameStorage.getCharacterEmoji(result.characterLevel);
+        const overlay = document.getElementById('rankup-overlay');
+        overlay.classList.remove('hidden');
+        sound.play('fanfare');
+        this.confetti(60);
+        document.getElementById('rankup-ok').focus();
+    }
+
+    hideRankUp() {
+        document.getElementById('rankup-overlay').classList.add('hidden');
+    }
+
+    // ---------- マスターテスト ----------
+    failMasterTest(question) {
+        sound.play('gameover');
+        document.getElementById('gameover-progress').textContent = this.correctAnswers;
+        document.getElementById('gameover-answer').textContent = `こたえ：${question.word}`;
+        document.getElementById('gameover-overlay').classList.remove('hidden');
+        document.getElementById('gameover-retry').focus();
+    }
+
+    hideGameOver() {
+        document.getElementById('gameover-overlay').classList.add('hidden');
+    }
+
+    completeMasterTest() {
+        const enemy = document.getElementById('enemy');
+        const count = gameStorage.incrementMasterTestCount();
+
+        document.getElementById('enemy-hp').style.width = '0%';
+        this.isAnswering = false;
+        sound.play('defeat');
+        enemy.className = 'enemy boss boss-defeated';
+        this.flash('white');
+        for (let i = 0; i < 6; i++) {
+            this.later(() => this.burstAtElement(enemy, { chars: ['💥', '⭐', '✨'], count: 10, spread: 220 }), i * 200);
+        }
+        this.later(() => this.showBanner('<div class="pixel">VICTORY!</div><div>ボスを たおした！</div>', 'victory'), 900);
+
+        this.later(() => {
+            document.getElementById('cert-count').textContent = `👑 × ${count}`;
+            this.switchScreen('master-complete-screen');
+            sound.play('fanfare');
+            this.createCrownRain();
+            this.confetti(80);
+        }, 2600);
+    }
+
+    createCrownRain() {
+        const rain = document.querySelector('.crown-rain');
+        rain.innerHTML = '';
+        for (let i = 0; i < 24; i++) {
+            const crown = document.createElement('span');
+            crown.textContent = '👑';
+            crown.style.left = `${Math.random() * 100}%`;
+            crown.style.animationDelay = `${Math.random() * 5}s`;
+            crown.style.animationDuration = `${4 + Math.random() * 3}s`;
+            crown.style.fontSize = `${1 + Math.random() * 1.5}rem`;
+            rain.appendChild(crown);
+        }
+    }
+
+    // ---------- 演出ヘルパー ----------
+    restartAnimation(el, className) {
+        el.className = '';
+        void el.offsetWidth;
+        el.className = className;
+    }
+
+    showBanner(html, type = '') {
+        const banner = document.getElementById('banner');
+        banner.innerHTML = html;
+        banner.className = `banner ${type}`;
+        void banner.offsetWidth;
+        banner.classList.add('show');
+        this.later(() => banner.classList.add('hidden'), type === 'boss' ? 1900 : 1400);
+    }
+
+    popText(text, type, sub = '') {
+        const el = document.createElement('div');
+        el.className = `pop-text ${type}`;
+        el.textContent = text;
+        if (sub) {
+            const s = document.createElement('div');
+            s.className = 'pop-sub';
+            s.textContent = sub;
+            el.appendChild(s);
+        }
+        document.getElementById('fx-layer').appendChild(el);
+        setTimeout(() => el.remove(), 1800);
+    }
+
+    damageNumber(text, type = '') {
+        const fx = document.getElementById('arena-fx');
+        const el = document.createElement('div');
+        el.className = `damage ${type}`;
+        el.textContent = text;
+        fx.appendChild(el);
+        setTimeout(() => el.remove(), 1200);
+    }
+
+    slashEffect() {
+        const fx = document.getElementById('arena-fx');
+        for (let i = 0; i < 2; i++) {
+            const slash = document.createElement('div');
+            slash.className = 'slash';
+            slash.style.setProperty('--r', i === 0 ? '-35deg' : '35deg');
+            slash.style.animationDelay = `${i * 90}ms`;
+            fx.appendChild(slash);
+            setTimeout(() => slash.remove(), 600);
+        }
+    }
+
+    burstAtElement(el, { chars = ['✨'], count = 10, spread = 140 } = {}) {
+        const rect = el.getBoundingClientRect();
+        this.burst(rect.left + rect.width / 2, rect.top + rect.height / 2, { chars, count, spread });
+    }
+
+    burst(x, y, { chars = ['✨'], count = 10, spread = 140 } = {}) {
+        const layer = document.getElementById('fx-layer');
+        for (let i = 0; i < count; i++) {
+            const p = document.createElement('span');
+            p.className = 'particle';
+            p.textContent = chars[i % chars.length];
+            const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+            const dist = spread * (0.5 + Math.random() * 0.5);
+            p.style.left = `${x}px`;
+            p.style.top = `${y}px`;
+            p.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
+            p.style.setProperty('--dy', `${Math.sin(angle) * dist}px`);
+            p.style.fontSize = `${1 + Math.random() * 1.2}rem`;
+            layer.appendChild(p);
+            setTimeout(() => p.remove(), 1000);
+        }
+    }
+
+    confetti(count = 40) {
+        const colors = ['#FFD23F', '#FF5DA2', '#3EC1F3', '#4ADE80', '#A78BFA', '#FF8A3D'];
+        const layer = document.getElementById('fx-layer');
+        for (let i = 0; i < count; i++) {
+            const c = document.createElement('span');
+            c.className = 'confetti';
+            c.style.left = `${Math.random() * 100}vw`;
+            c.style.background = colors[i % colors.length];
+            c.style.animationDelay = `${Math.random() * 0.8}s`;
+            c.style.animationDuration = `${2 + Math.random() * 1.5}s`;
+            c.style.setProperty('--drift', `${(Math.random() - 0.5) * 200}px`);
+            c.style.setProperty('--spin', `${360 + Math.random() * 720}deg`);
+            layer.appendChild(c);
+            setTimeout(() => c.remove(), 4500);
+        }
+    }
+
+    shakeScreen() {
+        const app = document.getElementById('app');
+        this.restartAnimation(app, 'shake');
+    }
+
+    flash(color) {
+        const flash = document.getElementById('flash');
+        this.restartAnimation(flash, `flash ${color}`);
+    }
+
+    // ---------- 画面遷移 ----------
+    switchScreen(screenId) {
+        document.querySelectorAll('.screen').forEach(screen => screen.classList.remove('active'));
+        const target = document.getElementById(screenId);
+        if (target) target.classList.add('active');
+        window.scrollTo(0, 0);
+    }
+
     returnToTop() {
+        this.clearTimers();
+        this.isAnswering = false;
+        if ('speechSynthesis' in window) speechSynthesis.cancel();
+        this.hideRankUp();
+        this.hideGameOver();
+        document.getElementById('banner').className = 'banner hidden';
         this.switchScreen('top-screen');
         this.updateTopScreen();
     }
 
-    async loadMasterTestQuestions() {
-        try {
-            console.log('Loading master test questions from all levels');
-            const allQuestions = [];
-            
-            for (let level = 1; level <= 3; level++) {
-                const response = await fetch(`data/questions-level${level}.json`);
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-                }
-                const data = await response.json();
-                allQuestions.push(...data.questions);
-            }
-            
-            this.masterTestQuestions = this.shuffleArray(allQuestions).slice(0, 20);
-            console.log(`Loaded ${this.masterTestQuestions.length} master test questions`);
-            return true;
-        } catch (error) {
-            console.error('Failed to load master test questions:', error);
-            return false;
-        }
+    retry() {
+        this.hideRankUp();
+        return startNewGame();
     }
 
-    startMasterTest() {
-        this.isMasterTest = true;
-        this.questions = [...this.masterTestQuestions];
-        this.currentQuestionIndex = 0;
-        this.correctAnswers = 0;
-        this.gameResults = [];
-        this.isAnswering = false;
-        this.totalQuestions = 20;
-        this.displayMasterTestQuestion();
-    }
-
-    displayMasterTestQuestion() {
-        if (this.currentQuestionIndex >= this.questions.length) {
-            this.completeMasterTest();
-            return;
-        }
-
-        const question = this.questions[this.currentQuestionIndex];
-        const questionWordElement = document.getElementById('master-question-word');
-        const currentQuestionElement = document.getElementById('master-current');
-        const progressFill = document.getElementById('master-progress-fill');
-        const hintDisplay = document.getElementById('master-hint-display');
-        const optionsContainer = document.getElementById('master-options-container');
-
-        questionWordElement.textContent = question.display;
-        currentQuestionElement.textContent = this.currentQuestionIndex + 1;
-        
-        const progressPercent = ((this.currentQuestionIndex + 1) / 20) * 100;
-        progressFill.style.width = `${progressPercent}%`;
-
-        hintDisplay.classList.add('hidden');
-
-        this.displayMasterTestOptions(question);
-        this.isAnswering = true;
-    }
-
-    displayMasterTestOptions(question) {
-        const optionsContainer = document.getElementById('master-options-container');
-        optionsContainer.innerHTML = '';
-
-        const shuffledOptions = this.shuffleArray(question.options);
-
-        shuffledOptions.forEach(option => {
-            const button = document.createElement('button');
-            button.className = 'option-button';
-            button.textContent = option;
-            button.addEventListener('click', () => this.selectMasterTestAnswer(option, question.correctAnswer));
-            optionsContainer.appendChild(button);
-        });
-    }
-
-    selectMasterTestAnswer(selectedAnswer, correctAnswer) {
-        if (!this.isAnswering) return;
-        
-        this.isAnswering = false;
-        const question = this.questions[this.currentQuestionIndex];
-        const isCorrect = selectedAnswer === correctAnswer;
-        
-        const optionButtons = document.querySelectorAll('#master-options-container .option-button');
-        optionButtons.forEach(button => {
-            button.classList.add('disabled');
-            if (button.textContent === correctAnswer) {
-                button.classList.add('correct');
-            } else if (button.textContent === selectedAnswer && !isCorrect) {
-                button.classList.add('incorrect');
-            }
-        });
-
-        if (isCorrect) {
-            this.correctAnswers++;
-            this.playSound('correct');
-            this.showCorrectEffect();
-        } else {
-            this.playSound('incorrect');
-            this.showIncorrectEffect();
-            this.failMasterTest();
-            return;
-        }
-
-        this.gameResults.push({
-            question: question,
-            selectedAnswer: selectedAnswer,
-            isCorrect: isCorrect
-        });
-
-        setTimeout(() => {
-            this.currentQuestionIndex++;
-            this.displayMasterTestQuestion();
-        }, 2500);
-    }
-
-    failMasterTest() {
-        const question = this.questions[this.currentQuestionIndex];
-        this.createFloatingText('マスターテスト しっぱい...', '#F44336', '😢');
-        
-        setTimeout(() => {
-            this.createFloatingText('さいしょから やりなおし！', '#FF9800', '💪');
-            setTimeout(() => {
-                this.startMasterTest();
-            }, 2000);
-        }, 2000);
-    }
-
-    completeMasterTest() {
-        console.log('Master test completed successfully!');
-        gameStorage.incrementMasterTestCount();
-        this.createMasterTestCelebration();
-        
-        setTimeout(() => {
-            this.switchScreen('master-complete-screen');
-            this.createCrownRain();
-        }, 1000);
-    }
-
-    createMasterTestCelebration() {
-        // 画面全体に超派手なエフェクト
-        this.createFloatingText('マスター 達成！！', '#FFD700', '🏆');
-        
-        // 連続花火エフェクト
-        for (let i = 0; i < 10; i++) {
-            setTimeout(() => {
-                this.createFirework();
-            }, i * 300);
-        }
-        
-        // 虹色紙吹雪
-        this.createRainbowConfetti();
-        
-        // 王冠シャワー
-        setTimeout(() => {
-            this.createCrownShower();
-        }, 500);
-    }
-
-    createFirework() {
-        const colors = ['#FF1493', '#00BFFF', '#FFD700', '#FF6347', '#98FB98', '#DDA0DD'];
-        const firework = document.createElement('div');
-        firework.style.cssText = `
-            position: fixed;
-            width: 4px;
-            height: 4px;
-            border-radius: 50%;
-            pointer-events: none;
-            z-index: 1000;
-            left: ${Math.random() * window.innerWidth}px;
-            top: ${Math.random() * window.innerHeight * 0.6}px;
-        `;
-        
-        // 花火の爆発エフェクト
-        for (let i = 0; i < 20; i++) {
-            const spark = document.createElement('div');
-            spark.style.cssText = `
-                position: absolute;
-                width: 3px;
-                height: 3px;
-                background: ${colors[Math.floor(Math.random() * colors.length)]};
-                border-radius: 50%;
-                animation: fireworkSpark 1.5s ease-out forwards;
-                transform-origin: center;
-                transform: rotate(${i * 18}deg);
-            `;
-            firework.appendChild(spark);
-        }
-        
-        document.body.appendChild(firework);
-        
-        setTimeout(() => {
-            if (firework.parentNode) {
-                firework.parentNode.removeChild(firework);
-            }
-        }, 1500);
-    }
-
-    createRainbowConfetti() {
-        const colors = ['#FF0000', '#FF7F00', '#FFFF00', '#00FF00', '#0000FF', '#4B0082', '#9400D3'];
-        
-        for (let i = 0; i < 30; i++) {
-            setTimeout(() => {
-                const confetti = document.createElement('div');
-                confetti.style.cssText = `
-                    position: fixed;
-                    width: 12px;
-                    height: 12px;
-                    background: ${colors[Math.floor(Math.random() * colors.length)]};
-                    border-radius: ${Math.random() > 0.5 ? '50%' : '0'};
-                    pointer-events: none;
-                    z-index: 999;
-                    left: ${Math.random() * window.innerWidth}px;
-                    top: -20px;
-                    animation: rainbowFall 4s linear forwards;
-                `;
-                document.body.appendChild(confetti);
-                
-                setTimeout(() => {
-                    if (confetti.parentNode) {
-                        confetti.parentNode.removeChild(confetti);
-                    }
-                }, 4000);
-            }, i * 100);
-        }
-    }
-
-    createCrownShower() {
-        for (let i = 0; i < 15; i++) {
-            setTimeout(() => {
-                const crown = document.createElement('div');
-                crown.style.cssText = `
-                    position: fixed;
-                    font-size: 2rem;
-                    pointer-events: none;
-                    z-index: 998;
-                    left: ${Math.random() * window.innerWidth}px;
-                    top: -50px;
-                    animation: crownShower 3s ease-out forwards;
-                `;
-                crown.textContent = '👑';
-                document.body.appendChild(crown);
-                
-                setTimeout(() => {
-                    if (crown.parentNode) {
-                        crown.parentNode.removeChild(crown);
-                    }
-                }, 3000);
-            }, i * 200);
-        }
-    }
-
-    createCrownRain() {
-        const crownRain = document.querySelector('.crown-rain');
-        if (!crownRain) return;
-        
-        for (let i = 0; i < 25; i++) {
-            setTimeout(() => {
-                const crown = document.createElement('div');
-                crown.style.cssText = `
-                    position: absolute;
-                    font-size: 1.5rem;
-                    left: ${Math.random() * 100}%;
-                    top: -10%;
-                    animation: crownDrop 5s linear infinite;
-                    animation-delay: ${Math.random() * 2}s;
-                `;
-                crown.textContent = '👑';
-                crownRain.appendChild(crown);
-            }, i * 150);
-        }
-    }
-
-    showMasterTestHint() {
-        const question = this.questions[this.currentQuestionIndex];
-        const hintDisplay = document.getElementById('master-hint-display');
-        const hintText = document.getElementById('master-hint-text');
-        
-        hintText.textContent = question.hint;
-        hintDisplay.classList.remove('hidden');
-    }
-
-    playMasterTestAudio() {
-        const question = this.questions[this.currentQuestionIndex];
-        if ('speechSynthesis' in window) {
-            const utterance = new SpeechSynthesisUtterance(question.word);
-            utterance.lang = 'ja-JP';
-            utterance.rate = 0.8;
-            speechSynthesis.speak(utterance);
-        }
-    }
-
+    // ---------- タイトル画面 ----------
     updateTopScreen() {
         const gameData = gameStorage.loadGameData();
-        
-        const currentRankElement = document.getElementById('current-rank');
-        const progressToNextElement = document.getElementById('progress-to-next');
-        const totalCorrectElement = document.getElementById('total-correct');
-        const characterElement = document.getElementById('character');
 
-        currentRankElement.textContent = `${gameData.currentRank} ${gameData.rankBadge}`;
-        
-        const progressToNext = gameStorage.getProgressToNextRank();
-        if (progressToNext > 0) {
-            progressToNextElement.textContent = `あと ${progressToNext}もん`;
-        } else {
-            progressToNextElement.textContent = 'さいこうランク！';
-        }
-        
-        totalCorrectElement.textContent = `${gameData.totalCorrect}もん`;
-        
-        const characterEmoji = gameStorage.getCharacterEmoji(gameData.characterLevel);
-        characterElement.textContent = characterEmoji;
-        characterElement.className = `character level-${gameData.characterLevel}`;
-        
-        this.updateCrownDisplay();
+        document.getElementById('current-rank').textContent = gameData.currentRank;
+        document.getElementById('rank-badge').textContent = gameData.rankBadge;
+
+        const prog = gameStorage.getRankProgress(gameData.totalCorrect);
+        document.getElementById('exp-fill').style.width = `${prog.ratio * 100}%`;
+        document.getElementById('progress-to-next').textContent = prog.toNext > 0
+            ? `つぎの ランクまで あと ${prog.toNext}`
+            : 'さいこうランク！';
+
+        document.getElementById('total-correct').textContent = gameData.totalCorrect;
+        document.getElementById('stamp-count').textContent = (gameData.stamps || []).length;
+
+        const character = document.getElementById('character');
+        character.textContent = gameStorage.getCharacterEmoji(gameData.characterLevel);
+        character.className = `character level-${gameData.characterLevel}`;
+
+        const level = this.getLevelForTotal(gameData.totalCorrect);
+        document.getElementById('stage-preview').textContent = `ステージ ${level}・${STAGES[level].name}`;
+
+        this.updateCrownDisplay(gameData.masterTestCount || 0);
     }
 
-    updateCrownDisplay() {
-        const gameData = gameStorage.loadGameData();
-        const crownDisplay = document.getElementById('crown-display');
-        const masterTestCount = gameData.masterTestCount || 0;
-        
-        crownDisplay.innerHTML = '';
-        
-        for (let i = 0; i < masterTestCount; i++) {
+    updateCrownDisplay(count) {
+        const display = document.getElementById('crown-display');
+        display.innerHTML = '';
+        display.classList.toggle('empty', count === 0);
+        for (let i = 0; i < count; i++) {
             const crown = document.createElement('span');
             crown.className = 'crown-item';
             crown.textContent = '👑';
-            crown.style.setProperty('--delay', `${i * 0.2}s`);
-            crownDisplay.appendChild(crown);
+            crown.style.setProperty('--delay', `${i * 0.15}s`);
+            display.appendChild(crown);
         }
-    }
-
-    retry() {
-        this.switchScreen('game-screen');
-        this.startGame();
     }
 }
 
