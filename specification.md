@@ -143,7 +143,8 @@
 ├── js/
 │   ├── main.js
 │   ├── game.js
-│   └── storage.js
+│   ├── storage.js
+│   └── sound.js        # Web Audio による効果音・BGM
 ├── data/
 │   ├── questions-level1.json
 │   ├── questions-level2.json

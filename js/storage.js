@@ -118,6 +118,24 @@ class GameStorage {
         return 0;
     }
 
+    // ランク内の進み具合（EXPバー用）
+    getRankProgress(totalCorrect) {
+        const thresholds = [0, 11, 31, 61, 101];
+        for (let i = thresholds.length - 1; i >= 0; i--) {
+            if (totalCorrect >= thresholds[i]) {
+                const next = thresholds[i + 1];
+                if (next === undefined) {
+                    return { ratio: 1, toNext: 0 };
+                }
+                return {
+                    ratio: (totalCorrect - thresholds[i]) / (next - thresholds[i]),
+                    toNext: next - totalCorrect
+                };
+            }
+        }
+        return { ratio: 0, toNext: thresholds[1] };
+    }
+
     incrementMasterTestCount() {
         const currentData = this.loadGameData();
         const newCount = (currentData.masterTestCount || 0) + 1;
